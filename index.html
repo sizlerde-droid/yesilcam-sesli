@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Yeşilçam Sesli Sohbet</title>
+  <style>
+    body { margin:0; font-family:sans-serif; background:#0d1713; color:#ecfdf5; }
+    header { background:#15241e; padding:14px 20px; border-bottom:1px solid #233b31; font-weight:700; color:#34d399; }
+    #lobby { max-width:400px; width:92%; margin:48px auto; background:#15241e; padding:24px; border-radius:14px; border:1px solid #233b31; }
+    label { display:block; margin:12px 0 6px; font-size:13px; color:#cbd5e1; }
+    input, select { width:100%; padding:10px; border-radius:8px; border:1px solid #2c4a3e; background:#1d3129; color:#fff; box-sizing:border-box; }
+    button { padding:10px 16px; border:none; border-radius:8px; background:#10b981; color:#06281e; font-weight:700; cursor:pointer; }
+    #join-btn { width:100%; margin-top:16px; }
+    #room { display:none; max-width:980px; margin:16px auto; padding:0 12px; gap:14px; }
+    .box { background:#15241e; border:1px solid #233b31; border-radius:12px; padding:14px; flex:1; }
+    ul { list-style:none; padding:0; margin:8px 0 0; }
+    li { background:#1d3129; padding:8px 10px; border-radius:8px; margin-bottom:6px; display:flex; justify-content:space-between; }
+    #msgs { height:280px; overflow-y:auto; background:#0d1713; padding:10px; border-radius:8px; margin-bottom:10px; }
+    .m { background:#1d3129; padding:8px 10px; border-radius:8px; margin-bottom:6px; font-size:14px; }
+    .meta { font-size:11px; color:#94a3b8; }
+    form { display:flex; gap:8px; }
+  </style>
+</head>
+<body>
+  <header>🎬 Yeşilçam Sesli Sohbet</header>
+  <div id="lobby">
+    <h3>Sahneye Giriş</h3>
+    <label>Rumuzun</label>
+    <input id="nick" placeholder="Örn: YeşilçamDostu" />
+    <label>Oda Seç</label>
+    <select id="rooms"></select>
+    <button id="join-btn">Odaya Katıl</button>
+  </div>
+  <div id="room">
+    <div class="box">
+      <h3 id="rtitle">Oda</h3>
+      <button id="mic">🎤 Mikrofon Açık</button>
+      <button id="exit" style="background:#334155;color:#fff;">Çık</button>
+      <h4 style="margin:14px 0 6px;">Odadakiler</h4>
+      <ul id="ulist"></ul>
+      <div id="audios" style="display:none;"></div>
+    </div>
+    <div class="box" style="flex:2;">
+      <h3>Yazılı Sohbet</h3>
+      <div id="msgs"></div>
+      <form id="form">
+        <input id="txt" placeholder="Mesaj yaz..." autocomplete="off" />
+        <button type="submit">Gönder</button>
+      </form>
+    </div>
+  </div>
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const sock = io(), peers = {}, cfg = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+    let stream = null, muted = false;
+    sock.on("rooms_list", (rs) => { rooms.innerHTML = rs.map(r => `<option>${r}</option>`).join(""); });
+    async function getMic() {
+      if (!stream) stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      return stream;
+    }
+    function makePeer(id, init) {
+      const pc = new RTCPeerConnection(cfg);
+      peers[id] = pc;
+      if (stream) stream.getTracks().forEach(t => pc.addTrack(t, stream));
+      pc.ontrack = (e) => {
+        let a = document.getElementById("a-" + id);
+        if (!a) { a = document.createElement("audio"); a.id = "a-" + id; a.autoplay = true; audios.appendChild(a); }
+        a.srcObject = e.streams[0];
+      };
+      pc.onicecandidate = (e) => { if (e.candidate) sock.emit("webrtc_ice", { to: id, candidate: e.candidate }); };
+      if (init) pc.createOffer().then(o => pc.setLocalDescription(o)).then(() => sock.emit("webrtc_offer", { to: id, offer: pc.localDescription }));
+      return pc;
+    }
+    document.getElementById("join-btn").onclick = async () => {
+      try { await getMic(); } catch (_) {}
+      lobby.style.display = "none";
+      room.style.display = "flex";
+      rtitle.textContent = rooms.value;
+      msgs.innerHTML = "";
+      sock.emit("join_room", { name: nick.value.trim() || "Misafir", room: rooms.value });
+    };
+    document.getElementById("exit").onclick = () => {
+      Object.values(peers).forEach(p => p.close());
+      Object.keys(peers).forEach(k => delete peers[k]);
+      audios.innerHTML = "";
+      room.style.display = "none";
+      lobby.style.display = "block";
+    };
+    document.getElementById("mic").onclick = (e) => {
+      muted = !muted;
+      if (stream) stream.getAudioTracks().forEach(t => t.enabled = !muted);
+      e.target.textContent = muted ? "🔇 Mikrofon Kapalı" : "🎤 Mikrofon Açık";
+      sock.emit("toggle_mute", muted);
+    };
+    sock.on("peer_joined", ({ peerId }) => makePeer(peerId, true));
+    sock.on("webrtc_offer", async ({ from, offer }) => {
+      const pc = peers[from] || makePeer(from, false);
+      await pc.setRemoteDescription(offer);
+      const ans = await pc.createAnswer();
+      await pc.setLocalDescription(ans);
+      sock.emit("webrtc_answer", { to: from, answer: pc.localDescription });
+    });
+    sock.on("webrtc_answer", async ({ from, answer }) => { if (peers[from]) await peers[from].setRemoteDescription(answer); });
+    sock.on("webrtc_ice", async ({ from, candidate }) => { if (peers[from] && candidate) await peers[from].addIceCandidate(candidate); });
+    sock.on("peer_left", ({ peerId }) => { if (peers[peerId]) { peers[peerId].close(); delete peers[peerId]; } document.getElementById("a-" + peerId)?.remove(); });
+    sock.on("room_users", (list) => { ulist.innerHTML = list.map(u => `<li><span>${u.name}</span><span>${u.muted ? "🔇" : "🎤"}</span></li>`).join(""); });
+    sock.on("system_msg", (t) => { msgs.innerHTML += `<div style="text-align:center;font-size:12px;color:#94a3b8;margin:4px 0;">${t}</div>`; });
+    sock.on("chat_msg", (m) => { msgs.innerHTML += `<div class="m"><div class="meta">${m.sender} • ${m.time}</div>${m.text}</div>`; msgs.scrollTop = msgs.scrollHeight; });
+    form.onsubmit = (e) => { e.preventDefault(); if (!txt.value.trim()) return; sock.emit("chat_msg", txt.value); txt.value = ""; };
+  </script>
+</body>
+</html>
