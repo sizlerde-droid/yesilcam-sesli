@@ -10,7 +10,7 @@ const PORT = process.env.PORT || 3000;
 const rooms = ["Yeşilçam Kıraathanesi", "Müzik & Radyo", "Serbest Kürsü"];
 const users = {};
 
-app.use(express.static(path.join(__dirname, "public")));
+app.get("/", (req, res) => { res.sendFile(path.join(__dirname, "index.html")); });
 
 function sendUsers(room) {
   const list = Object.entries(users)
